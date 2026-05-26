@@ -3,11 +3,197 @@ import pandas as pd
 import networkx as nx
 from pyvis.network import Network
 import os
+import hmac
+import hashlib
+import json
+from datetime import datetime, timezone
 
 DATA_DIR = 'data'
+APP_TITLE = 'AI-Powered Insider Threat Detection'
+USER_STORE_PATH = os.path.join('.streamlit', 'users.json')
+PBKDF2_ITERATIONS = 260000
 
-st.set_page_config(layout="wide")
-st.title('AI-Powered Insider Threat Detection: Combined Dashboard')
+st.set_page_config(layout="wide", initial_sidebar_state="collapsed")
+
+
+def get_dashboard_credentials():
+    default_username = os.getenv('DASHBOARD_USERNAME')
+    default_password = os.getenv('DASHBOARD_PASSWORD')
+    default_password_hash = os.getenv('DASHBOARD_PASSWORD_HASH')
+
+    if 'auth' in st.secrets:
+        auth = st.secrets['auth']
+        username = auth.get('username', default_username)
+        password = auth.get('password', default_password)
+        password_hash = auth.get('password_hash', default_password_hash)
+    else:
+        username = st.secrets.get('DASHBOARD_USERNAME', default_username)
+        password = st.secrets.get('DASHBOARD_PASSWORD', default_password)
+        password_hash = st.secrets.get('DASHBOARD_PASSWORD_HASH', default_password_hash)
+
+    using_fallback = not username or (not password and not password_hash)
+    if using_fallback:
+        username = 'admin'
+        password = 'admin123'
+        password_hash = None
+
+    return str(username), (str(password) if password else None), (str(password_hash) if password_hash else None), using_fallback
+
+
+def verify_password(entered_password, expected_password, expected_password_hash):
+    if expected_password_hash:
+        try:
+            algorithm, iterations, salt_hex, hash_hex = expected_password_hash.split('$', 3)
+            if algorithm != 'pbkdf2_sha256':
+                return False
+            derived = hashlib.pbkdf2_hmac(
+                'sha256',
+                entered_password.encode('utf-8'),
+                bytes.fromhex(salt_hex),
+                int(iterations)
+            ).hex()
+            return hmac.compare_digest(derived, hash_hex)
+        except Exception:
+            return False
+
+    if expected_password is None:
+        return False
+    return hmac.compare_digest(entered_password, expected_password)
+
+
+def hash_password(password, iterations=PBKDF2_ITERATIONS):
+    salt = os.urandom(16)
+    derived = hashlib.pbkdf2_hmac(
+        'sha256',
+        password.encode('utf-8'),
+        salt,
+        int(iterations)
+    ).hex()
+    return f"pbkdf2_sha256${int(iterations)}${salt.hex()}${derived}"
+
+
+def load_user_store():
+    if not os.path.exists(USER_STORE_PATH):
+        return {}
+    try:
+        with open(USER_STORE_PATH, 'r', encoding='utf-8') as f:
+            payload = json.load(f)
+    except Exception:
+        return {}
+
+    users = payload.get('users', payload if isinstance(payload, dict) else {})
+    normalized = {}
+    for username, record in users.items():
+        if not isinstance(record, dict):
+            continue
+        password_hash = record.get('password_hash')
+        if not password_hash:
+            continue
+        normalized[str(username)] = {
+            'password_hash': str(password_hash),
+            'role': str(record.get('role', 'analyst')),
+            'disabled': bool(record.get('disabled', False)),
+            'created_at': str(record.get('created_at', '')),
+            'updated_at': str(record.get('updated_at', '')),
+        }
+    return normalized
+
+
+def save_user_store(users):
+    os.makedirs(os.path.dirname(USER_STORE_PATH), exist_ok=True)
+    payload = {'users': users}
+    with open(USER_STORE_PATH, 'w', encoding='utf-8') as f:
+        json.dump(payload, f, indent=2)
+
+
+def bootstrap_user_store():
+    users = load_user_store()
+    if users:
+        return users
+
+    username, password, password_hash, _ = get_dashboard_credentials()
+    users = {
+        username: {
+            'password_hash': password_hash if password_hash else hash_password(password if password else 'admin123'),
+            'role': 'admin',
+            'disabled': False,
+            'created_at': datetime.now(timezone.utc).isoformat(),
+            'updated_at': datetime.now(timezone.utc).isoformat(),
+        }
+    }
+    save_user_store(users)
+    return users
+
+
+def login_required():
+    if st.session_state.get('authenticated', False):
+        return True
+
+    _, _, _, using_fallback = get_dashboard_credentials()
+    users = bootstrap_user_store()
+
+    left, center, right = st.columns([3, 2, 3])
+    with center:
+        st.markdown(
+            """
+            <style>
+                div[data-testid="stForm"] {
+                    border: 1px solid #2f2f2f;
+                    border-radius: 10px;
+                    padding: 0.75rem 1rem;
+                    background-color: rgba(255, 255, 255, 0.02);
+                }
+                div[data-testid="stTextInput"] input {
+                    font-size: 0.95rem;
+                }
+            </style>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.markdown(
+            f"<h2 style='text-align: center; margin-bottom: 0.2rem;'>{APP_TITLE}</h2>",
+            unsafe_allow_html=True,
+        )
+        st.subheader('Login Required')
+        with st.form('login_form'):
+            username = st.text_input('Username')
+            password = st.text_input('Password', type='password')
+            submitted = st.form_submit_button('Login', type='primary', use_container_width=True)
+
+    if submitted:
+        entered_username = username.strip()
+        user_record = users.get(entered_username)
+        valid_username = user_record is not None and not user_record.get('disabled', False)
+        valid_password = False
+        if valid_username:
+            valid_password = verify_password(password, None, user_record.get('password_hash'))
+
+        if valid_username and valid_password:
+            st.session_state['authenticated'] = True
+            st.session_state['username'] = entered_username
+            st.session_state['role'] = user_record.get('role', 'analyst')
+            st.rerun()
+        else:
+            st.error('Invalid username or password.')
+
+    if using_fallback:
+        st.warning('Using default dashboard credentials (`admin` / `admin123`). Set `auth.username` and `auth.password_hash` in Streamlit secrets.')
+
+    st.stop()
+
+
+login_required()
+st.title(APP_TITLE)
+
+with st.sidebar:
+    st.success(f"Logged in as: {st.session_state.get('username', 'user')}")
+    st.caption(f"Role: {st.session_state.get('role', 'analyst')}")
+
+    if st.button('Logout', use_container_width=True):
+        st.session_state['authenticated'] = False
+        st.session_state.pop('username', None)
+        st.session_state.pop('role', None)
+        st.rerun()
 
 # Load data
 def load_all_data():
@@ -90,7 +276,7 @@ def get_at_risk_subgraph(G, attrs):
     return G.subgraph(connected_nodes).copy()
 
 # Tabs
-anomaly_tab, user_tab, graph_tab, how_tab = st.tabs(["Anomaly Table", "User Detail", "At-Risk Graph", "How Does It Work?"])
+anomaly_tab, user_tab, graph_tab, how_tab, management_tab = st.tabs(["Anomaly Table", "User Detail", "At-Risk Graph", "How Does It Work?", "User Management"])
 
 with anomaly_tab:
     st.header('User Anomaly Scores')
@@ -280,3 +466,114 @@ This system detects insider threats by analyzing user behavior, system access, a
 ## Summary
 This system combines unsupervised machine learning, graph theory, and explainable AI to provide a robust, interpretable approach to insider threat detection.
 ''') 
+
+with management_tab:
+    st.header('User Management')
+    if st.session_state.get('role') != 'admin':
+        st.info('Only admins can manage users.')
+    else:
+        users = load_user_store()
+        if not users:
+            users = bootstrap_user_store()
+
+        st.subheader('Current Users')
+        user_rows = []
+        for username, record in sorted(users.items()):
+            user_rows.append({
+                'username': username,
+                'role': record.get('role', 'analyst'),
+                'status': 'Disabled' if record.get('disabled', False) else 'Active',
+                'updated_at': record.get('updated_at', ''),
+            })
+        st.dataframe(pd.DataFrame(user_rows), use_container_width=True)
+
+        col_create, col_update = st.columns(2)
+
+        with col_create:
+            st.markdown('### Create User')
+            with st.form('create_user_form_tab', clear_on_submit=True):
+                new_username = st.text_input('New Username', key='new_user_name_tab')
+                new_role = st.selectbox('Role', ['analyst', 'admin'], key='new_user_role_tab')
+                new_password = st.text_input('Password', type='password', key='new_user_pwd_tab')
+                confirm_password = st.text_input('Confirm Password', type='password', key='new_user_pwd_confirm_tab')
+                create_submitted = st.form_submit_button('Create User', type='primary')
+
+            if create_submitted:
+                candidate = new_username.strip()
+                if not candidate:
+                    st.error('Username is required.')
+                elif candidate in users:
+                    st.error('Username already exists.')
+                elif new_password != confirm_password:
+                    st.error('Passwords do not match.')
+                else:
+                    users[candidate] = {
+                        'password_hash': hash_password(new_password),
+                        'role': new_role,
+                        'disabled': False,
+                        'created_at': datetime.now(timezone.utc).isoformat(),
+                        'updated_at': datetime.now(timezone.utc).isoformat(),
+                    }
+                    save_user_store(users)
+                    st.success(f'User "{candidate}" created.')
+                    st.rerun()
+
+        with col_update:
+            st.markdown('### Update / Disable / Delete User')
+            usernames = sorted(users.keys())
+            target_user = st.selectbox('Select User', usernames, key='manage_target_user_tab')
+            target_record = users[target_user]
+            with st.form('update_user_form_tab'):
+                updated_role = st.selectbox(
+                    'Role',
+                    ['analyst', 'admin'],
+                    index=0 if target_record.get('role', 'analyst') == 'analyst' else 1,
+                    key='updated_role_tab'
+                )
+                disabled = st.checkbox('Disable user', value=target_record.get('disabled', False), key='disable_user_tab')
+                reset_password = st.text_input('New Password (optional)', type='password', key='reset_pwd_tab')
+                reset_password_confirm = st.text_input('Confirm New Password', type='password', key='reset_pwd_confirm_tab')
+                update_submitted = st.form_submit_button('Apply Changes', type='primary')
+
+            if update_submitted:
+                current_username = st.session_state.get('username')
+                admin_count = sum(1 for _, rec in users.items() if rec.get('role', 'analyst') == 'admin' and not rec.get('disabled', False))
+
+                if reset_password and reset_password != reset_password_confirm:
+                    st.error('New passwords do not match.')
+                elif target_user == current_username and disabled:
+                    st.error('You cannot disable your current session user.')
+                elif target_record.get('role') == 'admin' and updated_role != 'admin' and admin_count <= 1:
+                    st.error('At least one active admin must remain.')
+                elif target_record.get('role') == 'admin' and disabled and admin_count <= 1:
+                    st.error('At least one active admin must remain.')
+                else:
+                    users[target_user]['role'] = updated_role
+                    users[target_user]['disabled'] = disabled
+                    if reset_password:
+                        users[target_user]['password_hash'] = hash_password(reset_password)
+                    users[target_user]['updated_at'] = datetime.now(timezone.utc).isoformat()
+                    save_user_store(users)
+                    if target_user == current_username:
+                        st.session_state['role'] = updated_role
+                    st.success(f'User "{target_user}" updated.')
+                    st.rerun()
+
+            if st.button('Delete Selected User', type='secondary', key='delete_user_btn_tab'):
+                users = load_user_store()
+                target_user = st.session_state.get('manage_target_user_tab')
+                current_username = st.session_state.get('username')
+                target_record = users.get(target_user)
+                if not target_record:
+                    st.error('Selected user not found.')
+                elif target_user == current_username:
+                    st.error('You cannot delete your current session user.')
+                else:
+                    admin_count = sum(1 for _, rec in users.items() if rec.get('role', 'analyst') == 'admin' and not rec.get('disabled', False))
+                    if target_record.get('role') == 'admin' and admin_count <= 1:
+                        st.error('At least one active admin must remain.')
+                    else:
+                        users.pop(target_user, None)
+                        save_user_store(users)
+                        st.success(f'User "{target_user}" deleted.')
+                        st.rerun()

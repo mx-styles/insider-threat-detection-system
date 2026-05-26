@@ -22,6 +22,33 @@ pip install -r requirements.txt
 - Train models: `python models/train.py`
 - Launch dashboard: `streamlit run dashboard/combined_dashboard.py`
 
+### Dashboard Login
+The combined dashboard now requires login.
+
+You can configure credentials using either environment variables or Streamlit secrets:
+
+- Environment variables:
+	- `DASHBOARD_USERNAME`
+	- `DASHBOARD_PASSWORD` (plain) or `DASHBOARD_PASSWORD_HASH` (recommended)
+- Streamlit secrets (`.streamlit/secrets.toml`):
+	- `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD`, or
+	- `[auth]` with `username` and `password_hash` (recommended)
+
+`password_hash` format:
+- `pbkdf2_sha256$<iterations>$<salt_hex>$<hash_hex>`
+
+### User Management
+- A new **User Management** tab is available in the combined dashboard.
+- Only users with role `admin` can create, update, disable, or delete users.
+- Users are persisted in [.streamlit/users.json](.streamlit/users.json).
+- The first run bootstraps the initial admin user from configured secrets/env credentials.
+
+If no credentials are configured, the app falls back to:
+- Username: `admin`
+- Password: `admin123`
+
+For security, set your own credentials before deploying.
+
 ## Dashboard Tabs
 - **Anomaly Table:** Sortable, filterable table of users, anomaly scores, and red team flags
 - **User Detail:** Feature and anomaly breakdown for selected user

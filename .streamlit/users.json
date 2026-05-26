@@ -1,0 +1,18 @@
+{
+  "users": {
+    "admin": {
+      "password_hash": "pbkdf2_sha256$260000$3ebe6bc416b4db60e1617ad2bde5baa0$bd7493ead6e8a7e1e41ed5d92b3c885dd70e4d5fb4527788c88ee3ce6133be14",
+      "role": "admin",
+      "disabled": false,
+      "created_at": "2026-04-24T13:12:00.215875+00:00",
+      "updated_at": "2026-04-24T13:12:00.216182+00:00"
+    },
+    "trillion": {
+      "password_hash": "pbkdf2_sha256$260000$eb5b0a45c848bcf5dce0ade68f636cad$62b2ef81500b08185e8abb5661a7e7725189b2741d1f95957985b604c349a947",
+      "role": "analyst",
+      "disabled": false,
+      "created_at": "2026-05-18T18:31:46.549947+00:00",
+      "updated_at": "2026-05-18T18:31:46.550030+00:00"
+    }
+  }
+}
